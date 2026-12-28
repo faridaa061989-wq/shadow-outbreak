@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Shadow Outbreak</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; touch-action: none; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d0f14; font-family: system-ui, sans-serif; color: #fff; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #hud {
+    position: fixed; top: 12px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center;
+    pointer-events: none; font-weight: 700; font-size: 14px;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+  }
+  .bar-wrap { width: 130px; height: 14px; background: #262936; border-radius: 99px; overflow: hidden; border: 1px solid #444; }
+  #hp-bar { width: 100%; height: 100%; background: linear-gradient(90deg, #e11d48, #fb7185); transition: width 0.12s; }
+
+  /* Джойстик слева */
+  #joy-zone {
+    position: fixed; bottom: 26px; left: 26px;
+    width: 120px; height: 120px; border-radius: 50%;
+    background: rgba(255,255,255,0.08); border: 2px solid rgba(255,255,255,0.22);
+    display: flex; align-items: center; justify-content: center;
+  }
+  #joy-knob {
+    width: 48px; height: 48px; border-radius: 50%;
+    background: rgba(255,255,255,0.45);
+    transform: translate(0px, 0px);
+    pointer-events: none;
+  }
+
+  /* Кнопки справа */
+  #btns {
+    position: fixed; bottom: 26px; right: 22px;
+    display: grid; grid-template-columns: 68px 68px; gap: 12px;
+  }
+  .btn {
+    width: 68px; height: 68px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.28);
+    background: rgba(20, 24, 34, 0.72);
+    color: #fff; font-weight: 800; font-size: 12px;
+    display: flex; align-items: center; justify-content: center;
+    text-align: center;
+  }
+  .btn:active { transform: scale(0.92); background: rgba(255,255,255,0.25); }
+  #btn-slash { background: rgba(225, 29, 72, 0.7); grid-column: span 2; width: 100%; height: 60px; border-radius: 18px; font-size: 14px; }
+  #btn-shuriken { background: rgba(56, 189, 248, 0.65); }
+  #btn-dash { background: rgba(168, 85, 247, 0.65); }
+
+  #overlay {
+    position: fixed; inset: 0; background: rgba(9,11,16,0.88);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; text-align: center; padding: 24px;
+  }
+  #overlay h1 { margin: 0; font-size: 32px; letter-spacing: 1px; color: #f43f5e; }
+  #overlay p { margin: 0; color: #cbd5e1; max-width: 300px; font-size: 14px; line-height: 1.5; }
+  #start-btn {
+    padding: 14px 32px; border: none; border-radius: 14px;
+    background: #f43f5e; color: #fff; font-weight: 800; font-size: 16px;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div>
+    <div style="margin-bottom:4px;">HP</div>
+    <div class="bar-wrap"><div id="hp-bar"></div></div>
+  </div>
+  <div id="stats">Волна 1 · Счёт 0</div>
+</div>
+
+<div id="joy-zone"><div id="joy-knob"></div></div>
+
+<div id="btns">
+  <div class="btn" id="btn-slash">⚔️ КАТАНА</div>
+  <div class="btn" id="btn-shuriken">✦<br>СЮРИКЕН</div>
+  <div class="btn" id="btn-dash">⚡<br>РЫВОК</div>
+</div>
+
+<div id="overlay">
+  <h1>SHADOW OUTBREAK</h1>
+  <p>Выживай против волн зомби: руби катаной, кидай сюрикены и уходи рывком.</p>
+  <button id="start-btn">ИГРАТЬ</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const hpBar = document.getElementById('hp-bar');
+const statsEl = document.getElementById('stats');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('start-btn');
+
+let W = 0, H = 0;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+let running = false;
+let player, zombies, shurikens, slashes, particles, wave, score, spawnTimer, keys = {};
+let joy = { active: false, id: null, sx: 0, sy: 0, dx: 0, dy: 0 };
+
+function resetGame() {
+  player = { x: W / 2, y: H / 2, r: 16, angle: 0, hp: 100, maxHp: 100, dashCd: 0, dashTime: 0, slashCd: 0, shurikenCd: 0, inv: 0 };
+  zombies = [];
+  shurikens = [];
+  slashes = [];
+  particles = [];
+  wave = 1;
+  score = 0;
+  spawnTimer = 0.6;
+  updateHud();
+}
+
+function updateHud() {
+  hpBar.style.width = Math.max(0, (player.hp / player.maxHp) * 100) + '%';
+  statsEl.textContent = `Волна ${wave} · Счёт ${score}`;
+}
+
+function spawnParticles(x, y, color, count = 8) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 50 + Math.random() * 140;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.35, color, r: 3 + Math.random() * 3 });
+  }
+}
+
+function spawnZombie() {
+  const side = Math.floor(Math.random() * 4);
+  let x = 0, y = 0;
+  if (side === 0) { x = Math.random() * W; y = -24; }
+  else if (side === 1) { x = W + 24; y = Math.random() * H; }
+  else if (side === 2) { x = Math.random() * W; y = H + 24; }
+  else { x = -24; y = Math.random() * H; }
+  const hp = 2 + Math.floor(wave * 0.5);
+  zombies.push({ x, y, r: 15, speed: 62 + wave * 6 + Math.random() * 18, hp, maxHp: hp });
+}
+
+function doSlash() {
+  if (!running || player.slashCd > 0) return;
+  player.slashCd = 0.28;
+  const reach = 74;
+  slashes.push({ x: player.x, y: player.y, angle: player.angle, r: reach, life: 0.14 });
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    const z = zombies[i];
+    const dist = Math.hypot(z.x - player.x, z.y - player.y);
+    if (dist < reach + z.r) {
+      const a = Math.atan2(z.y - player.y, z.x - player.x);
+      let diff = Math.abs(a - player.angle);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      if (diff < 1.15) {
+        z.hp -= 2;
+        z.x += Math.cos(a) * 20;
+        z.y += Math.sin(a) * 20;
+        spawnParticles(z.x, z.y, '#ef4444', 6);
+        if (z.hp <= 0) {
+          score += 10;
+          zombies.splice(i, 1);
+          spawnParticles(z.x, z.y, '#22c55e', 10);
+        }
+      }
+    }
+  }
+  updateHud();
+}
+
+function doShuriken() {
+  if (!running || player.shurikenCd > 0) return;
+  player.shurikenCd = 0.35;
+  shurikens.push({
+    x: player.x + Math.cos(player.angle) * 20,
+    y: player.y + Math.sin(player.angle) * 20,
+    vx: Math.cos(player.angle) * 460,
+    vy: Math.sin(player.angle) * 460,
+    rot: 0,
+    life: 1.4
+  });
+}
+
+function doDash() {
+  if (!running || player.dashCd > 0) return;
+  player.dashTime = 0.16;
+  player.dashCd = 1.0;
+  player.inv = 0.25;
+  spawnParticles(player.x, player.y, '#a855f7', 10);
+}
+
+// Джойстик
+const joyZone = document.getElementById('joy-zone');
+const joyKnob = document.getElementById('joy-knob');
+joyZone.addEventListener('touchstart', (e) => {
+  const t = e.changedTouches[0];
+  joy.active = true; joy.id = t.identifier;
+  const rect = joyZone.getBoundingClientRect();
+  joy.sx = rect.left + rect.width / 2;
+  joy.sy = rect.top + rect.height / 2;
+  moveJoy(t.clientX, t.clientY);
+});
+window.addEventListener('touchmove', (e) => {
+  if (!joy.active) return;
+  for (const t of e.changedTouches) {
+    if (t.identifier === joy.id) moveJoy(t.clientX, t.clientY);
+  }
+});
+window.addEventListener('touchend', (e) => {
+  for (const t of e.changedTouches) {
+    if (t.identifier === joy.id) {
+      joy.active = false; joy.dx = 0; joy.dy = 0;
+      joyKnob.style.transform = 'translate(0px, 0px)';
+    }
+  }
+});
+function moveJoy(cx, cy) {
+  const max = 42;
+  let dx = cx - joy.sx, dy = cy - joy.sy;
+  const d = Math.hypot(dx, dy);
+  if (d > max) { dx = (dx / d) * max; dy = (dy / d) * max; }
+  joy.dx = dx / max; joy.dy = dy / max;
+  joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+}
+
+// Кнопки
+document.getElementById('btn-slash').addEventListener('touchstart', (e) => { e.preventDefault(); doSlash(); });
+document.getElementById('btn-slash').addEventListener('click', doSlash);
+document.getElementById('btn-shuriken').addEventListener('touchstart', (e) => { e.preventDefault(); doShuriken(); });
+document.getElementById('btn-shuriken').addEventListener('click', doShuriken);
+document.getElementById('btn-dash').addEventListener('touchstart', (e) => { e.preventDefault(); doDash(); });
+document.getElementById('btn-dash').addEventListener('click', doDash);
+
+// Клавиатура (если вдруг откроешь на ПК)
+window.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Space') doSlash();
+  if (e.code === 'KeyE') doShuriken();
+  if (e.code === 'ShiftLeft') doDash();
+});
+window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+startBtn.addEventListener('click', () => {
+  overlay.style.display = 'none';
+  resetGame();
+  running = true;
+});
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function update(dt) {
+  if (!running) return;
+  let mx = joy.dx, my = joy.dy;
+  if (keys['KeyW'] || keys['ArrowUp']) my -= 1;
+  if (keys['KeyS'] || keys['ArrowDown']) my += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) mx -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) mx += 1;
+  const len = Math.hypot(mx, my);
+  if (len > 1) { mx /= len; my /= len; }
+
+  if (len > 0.08) player.angle = Math.atan2(my, mx);
+
+  player.slashCd = Math.max(0, player.slashCd - dt);
+  player.shurikenCd = Math.max(0, player.shurikenCd - dt);
+  player.dashCd = Math.max(0, player.dashCd - dt);
+  player.inv = Math.max(0, player.inv - dt);
+
+  const speed = player.dashTime > 0 ? 480 : 200;
+  if (player.dashTime > 0) {
+    player.dashTime -= dt;
+    player.x += Math.cos(player.angle) * speed * dt;
+    player.y += Math.sin(player.angle) * speed * dt;
+  } else {
+    player.x += mx * speed * dt;
+    player.y += my * speed * dt;
+  }
+
+  player.x = Math.max(player.r, Math.min(W - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(H - player.r, player.y));
+
+  // Волны
+  wave = 1 + Math.floor(score / 100);
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnZombie();
+    spawnTimer = Math.max(0.35, 1.4 - wave * 0.12);
+  }
+
+  // Сюрикены
+  for (let i = shurikens.length - 1; i >= 0; i--) {
+    const s = shurikens[i];
+    s.x += s.vx * dt; s.y += s.vy * dt; s.rot += dt * 18; s.life -= dt;
+    let hit = false;
+    for (let j = zombies.length - 1; j >= 0; j--) {
+      const z = zombies[j];
+      if (Math.hypot(s.x - z.x, s.y - z.y) < z.r + 10) {
+        z.hp -= 1;
+        spawnParticles(z.x, z.y, '#38bdf8', 5);
+        if (z.hp <= 0) {
+          score += 10;
+          zombies.splice(j, 1);
+          spawnParticles(z.x, z.y, '#22c55e', 8);
+        }
+        hit = true;
+        break;
+      }
+    }
+    if (hit || s.life <= 0) shurikens.splice(i, 1);
+  }
+
+  // Зомби
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    const z = zombies[i];
+    const a = Math.atan2(player.y - z.y, player.x - z.x);
+    z.x += Math.cos(a) * z.speed * dt;
+    z.y += Math.sin(a) * z.speed * dt;
+    if (Math.hypot(z.x - player.x, z.y - player.y) < z.r + player.r) {
+      if (player.inv <= 0) {
+        player.hp -= 18;
+        player.inv = 0.6;
+        spawnParticles(player.x, player.y, '#fb7185', 10);
+        updateHud();
+        if (player.hp <= 0) {
+          running = false;
+          overlay.style.display = 'flex';
+          overlay.querySelector('h1').textContent = 'ИГРА ОКОНЧЕНА';
+          overlay.querySelector('p').textContent = `Ты дошёл до волны ${wave} и набрал ${score} очков.`;
+          startBtn.textContent = 'ЕЩЁ РАЗ';
+        }
+      }
+    }
+  }
+
+  for (let i = slashes.length - 1; i >= 0; i--) {
+    slashes[i].life -= dt;
+    if (slashes[i].life <= 0) slashes.splice(i, 1);
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  updateHud();
+}
+
+function draw() {
+  ctx.fillStyle = '#0f131b';
+  ctx.fillRect(0, 0, W, H);
+
+  // Сетка ночной улицы
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  const step = 44;
+  for (let x = 0; x < W; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  // Удары катаны
+  for (const s of slashes) {
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.angle);
+    ctx.strokeStyle = `rgba(244,63,94,${s.life / 0.14})`;
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.arc(0, 0, s.r * 0.72, -1.0, 1.0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Сюрикены
+  for (const s of shurikens) {
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-9, -2.5, 18, 5);
+    ctx.fillRect(-2.5, -9, 5, 18);
+    ctx.restore();
+  }
+
+  // Зомби
+  for (const z of zombies) {
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(z.x, z.y, z.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(z.x - 12, z.y - 22, 24, 4);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(z.x - 12, z.y - 22, 24 * (z.hp / z.maxHp), 4);
+  }
+
+  // Ниндзя
+  if (player) {
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(player.angle);
+    // Катана
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(8, 12);
+    ctx.lineTo(32, 18);
+    ctx.stroke();
+    // Тело
+    ctx.fillStyle = player.inv > 0 && Math.floor(player.inv * 20) % 2 === 0 ? '#f43f5e' : '#1e293b';
+    ctx.beginPath();
+    ctx.arc(0, 0, player.r, 0, Math.PI * 2);
+    ctx.fill();
+    // Красная повязка
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillRect(-4, -player.r, 8, player.r * 2);
+    // Глаза
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(8, -6, 4, 4);
+    ctx.fillRect(8, 2, 4, 4);
+    ctx.restore();
+  }
+
+  // Частицы
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / 0.35);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+resetGame();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
